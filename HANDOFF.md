@@ -3353,3 +3353,15 @@ could not init VS / Disabling filter fluid because it has failed.
 我自己的計數器一度把含 "underrun" 的設定行也算進去，印出 54；逐行比對「Audio device underrun detected」是 0。C:\mpv 的 `fluid_rife.vpy`、`zz-fluid-ipc.lua` 備份後還原（雜湊相同），`vs-plugins/dlssg` 已移除，watch_later 前後 654 筆。
 
 **發行前還沒做**：GPL 第 7 條例外（跟擁有者主工作樹那份還沒提交的改授權一起）、介面註明 NVIDIA DLSS 並放商標、網站商標送審。**之後**：外掛直接吃 YUV 並在 GPU 上轉換（4K 3×／4× 才會即時）、Hi10P 用 R10G10B10A2 保精度、和 RIFE 畫質並排、在不支援的顯示卡上把「DLSS」選項灰掉。分支裡沒有主工作樹那個 `_put_back` 修正與改授權；合併時要一起處理。
+
+### 9.73 12-20：發 AX v1.3.16 / FM v1.7.0
+
+擁有者要發新版並更新 `C:\Fluid_Motion`、`C:\AX_Player`。決定（擁有者選的）：兩個都發；**FM 這版維持 MIT**（主工作樹那份 GPL 改授權不進這版）；DLSS 只加**文字署名**，不放 NVIDIA 商標圖樣（商標要 NVIDIA 審核）。
+
+**合併與提交**：`dlssg-probe` 快轉進 FM main（`e8020ea`），主工作樹未提交的 `_put_back` 修正先 stash 再放回，無衝突，之後提交為 `2eeb96e`。AX：`e5de6dc`（打包只收 git 追蹤檔）、`ae68692`（DPI 修正＋測試；修正本身是這一輪之前就在工作樹裡的改動，提交訊息有註明）、`795d170`（HANDOFF）。
+
+**FM v1.7.0**（`b10e241` 署名、`2c7e62c` Bump）：擁有者的改授權五個檔案先 stash，在 MIT 版本上加 NOTICE 的 NVIDIA DLSS SDK 條目、README 與網站的 DLSS 說明、面板 DLSS 選項的署名文字；發版後 stash pop，只有 NOTICE 衝突，兩邊都保留，DLSS 條目的「MIT」照改授權的意思改成「GPL」，stash 已 drop。**擁有者提交改授權時，記得加 GPL 第 7 條的 NVIDIA SDK 例外**（§9.72）。`build.bat` 實際建出外掛並打包（18,068,873 bytes，比 1.6.18 多約 256 KB）；打包內 `fluid_motion/resources/dlssg/dlssg.dll` 有、`nvngx_dlssg.dll` 沒有；`vs_script`／`watcher`／`bootstrap`／`runtime`／`inject`／`__init__` 的 code object 與 `app.js` 皆和原始碼一致；`--demo` 冒煙 1.9 s 出視窗，只關 child，`_MEI` 無殘留。CI `2c7e62c` success。release 資產 digest == 本機 `881e1dbe…`。
+
+**AX v1.3.16**（`6754dd2`，網站離線版本號）：onedir／onefile 都由 `build.bat` 建，兩次都印出排除 `zz-fluid-ipc.lua`、`fluid_rife.vpy`（§9.71 的修正在真的建置路徑上生效）。onedir 238 檔，與 v1.3.15 release zip 逐項同名；兩個 exe 的 `app`／`player_widget` code object 與原始碼一致，PYZ 無 PIL／numpy；onefile CArchive 無那兩個檔。冒煙：onedir 2.9 s、onefile 3.2 s 出視窗，載入 C:\mpv，無殘留行程、`_MEI` 無殘留。CI `6754dd2` success。資產 digest == 本機：zip `a2eb8161…`（30,170,562）、exe `413275cf…`（30,283,009）。
+
+**部署**：`C:\Fluid_Motion\FluidMotion.exe` 換成 1.7.0，舊的改名 `FluidMotion-v1.6.18.exe`；README／LICENSE（MIT）／NOTICE 用這版的。`C:\AX_Player\onedir` 先整個改名成 `onedir-v1.3.15-backup-20261220`（11-20 部署的那份，240 檔，含舊 lua），再 robocopy 新版：238 檔逐一雜湊相同、舊 lua 已不在。`onefile\`、`release\` 三個資產（含新的 FluidMotion.exe）都與 release 相同；`版本說明.txt` 重寫。沒有刪除任何舊版檔案。
