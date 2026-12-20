@@ -16,6 +16,10 @@ if /i "%~1"=="onefile" set "AXPLAYER_ONEFILE=1"
 
 py -3.14 -m pip install -r requirements.txt pyinstaller -q
 if errorlevel 1 goto :failed
+rem Found before PATH is narrowed below. AXPlayer.spec asks git which
+rem mpv-runtime files are not in the commit and leaves them out of the bundle.
+set "AXPLAYER_GIT="
+for /f "delims=" %%G in ('where git 2^>nul') do if not defined AXPLAYER_GIT set "AXPLAYER_GIT=%%G"
 rem PyInstaller resolves binary dependencies through PATH. Keep the caller's
 rem toolchains out of the release: a Codex shell once pulled Poppler/libheif's
 rem ICU DLLs into AXPlayer, adding 38 MB of unrelated files. py.exe lives in

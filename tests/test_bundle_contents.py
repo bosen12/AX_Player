@@ -22,6 +22,8 @@ import ast
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 import ax_player
 
 DEAD_CHAIN = ("PIL", "numpy")
@@ -250,3 +252,110 @@ def test_the_qt_filter_is_actually_applied():
     assert rebound >= {"binaries", "datas"}, (
         f"only {sorted(rebound) or 'nothing'} is filtered; the rest of UNUSED_QT still ships"
     )
+
+
+# -- mpv-runtime files the commit does not have ------------------------------
+# The datas in AXPlayer.spec name whole directories, and PyInstaller copies
+# whatever sits in them at build time. Fluid Motion writes zz-fluid-ipc.lua and
+# fluid_rife.vpy into the config dir of any player it attaches to -- a
+# source-run AX's is this repo's mpv-runtime -- and the v1.3.13 build shipped
+# both (HANDOFF §9.61). .gitignore kept them out of commits, not out of the
+# bundle. CI builds from a clean checkout, so only these can see it.
+
+
+def _spec_runtime_filter():
+    """The spec's own _untracked_runtime_files and _left_out, executed."""
+    wanted = [
+        node for node in _spec_tree().body
+        if isinstance(node, ast.FunctionDef)
+        and node.name in {"_untracked_runtime_files", "_left_out"}
+    ]
+    assert len(wanted) == 2, "AXPlayer.spec lost _untracked_runtime_files or _left_out"
+    import os
+    import subprocess
+
+    namespace: dict = {"os": os, "subprocess": subprocess}
+    exec(compile(ast.Module(body=wanted, type_ignores=[]), "AXPlayer.spec", "exec"), namespace)
+    return namespace["_untracked_runtime_files"], namespace["_left_out"]
+
+
+def _git() -> str:
+    import shutil
+
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is not installed")
+    return git
+
+
+def test_only_files_git_tracks_count_as_part_of_the_commit(tmp_path):
+    """A throwaway repo, so the answer cannot depend on what happens to be
+    lying around in this checkout's mpv-runtime today."""
+    import os
+    import subprocess
+
+    git = _git()
+    untracked_files, _left_out = _spec_runtime_filter()
+    scripts = tmp_path / "mpv-runtime" / "scripts"
+    shaders = tmp_path / "mpv-runtime" / "shaders"
+    scripts.mkdir(parents=True)
+    shaders.mkdir()
+    (scripts / "uosc.lua").write_text("-- tracked\n", encoding="utf-8")
+    (scripts / "zz-fluid-ipc.lua").write_text("-- left by Fluid Motion\n", encoding="utf-8")
+    (shaders / "fluid_rife.vpy").write_text("# left by Fluid Motion\n", encoding="utf-8")
+    (scripts / "新腳本.lua").write_text("-- not committed yet\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(
+        "/mpv-runtime/scripts/zz-fluid-ipc.lua\n/mpv-runtime/shaders/fluid_rife.vpy\n",
+        encoding="utf-8",
+    )
+    subprocess.run([git, "-C", str(tmp_path), "init", "-q"], check=True)
+    subprocess.run(
+        [git, "-C", str(tmp_path), "add", ".gitignore", "mpv-runtime/scripts/uosc.lua"],
+        check=True,
+    )
+
+    found = untracked_files(str(tmp_path), git)
+
+    def norm(path):
+        return os.path.normcase(str(path))
+
+    assert found == {
+        norm(scripts / "zz-fluid-ipc.lua"),   # ignored
+        norm(shaders / "fluid_rife.vpy"),     # ignored
+        norm(scripts / "新腳本.lua"),          # untracked, not ignored
+    }
+    # The TOC's source path is matched whatever its spelling.
+    assert _left_out(("x", str(shaders / "fluid_rife.vpy").replace("\\", "/"), "DATA"), found)
+    assert _left_out(("x", str(scripts / "ZZ-FLUID-IPC.LUA"), "DATA"), found)
+    assert not _left_out(("x", str(scripts / "uosc.lua"), "DATA"), found)
+
+
+def test_the_runtime_filter_is_actually_applied_to_the_datas():
+    """Same trap as UNUSED_QT: a correct predicate nobody calls (HANDOFF 9.39)."""
+    applied = False
+    for node in _spec_tree().body:
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if (
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "a"
+                and target.attr == "datas"
+                and any(isinstance(n, ast.Name) and n.id == "_left_out" for n in ast.walk(node.value))
+            ):
+                applied = True
+    assert applied, "a.datas is never filtered by _left_out; untracked files still ship"
+
+
+def test_build_bat_finds_git_before_it_narrows_path():
+    """The PyInstaller step runs with PATH reduced to the system directories,
+    which do not hold git. Found afterwards, the spec would stop the build."""
+    lines = [line.strip() for line in (_repo() / "build.bat").read_text(encoding="utf-8").splitlines()]
+    narrowing = lines.index('set "PATH=%SystemRoot%\\system32;%SystemRoot%"')
+    finding = [
+        i for i, line in enumerate(lines)
+        if "AXPLAYER_GIT=%%G" in line and "where git" in line
+    ]
+    assert finding, "build.bat no longer records where git is (AXPLAYER_GIT)"
+    assert finding[0] < narrowing, "build.bat looks for git after PATH no longer has it"

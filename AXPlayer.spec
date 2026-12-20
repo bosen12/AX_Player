@@ -1,5 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 import os
+import shutil
+import subprocess
 
 datas = [
     ("ax_player/resources", "ax_player/resources"),
@@ -115,8 +117,63 @@ def _unused_qt(dest):
     return any(name.startswith(prefix) for prefix in UNUSED_QT)
 
 
+# mpv-runtime files that are not part of the commit. The datas above name
+# whole directories, and PyInstaller copies whatever is in them at build time,
+# tracked or not -- so the release depended on the build machine's working
+# tree, not only on the commit. It happened (HANDOFF §9.61): Fluid Motion
+# writes zz-fluid-ipc.lua and fluid_rife.vpy into the config dir of any
+# player it attaches to, including a source-run AX whose config dir is this
+# repo's mpv-runtime, and the next build shipped both. .gitignore lists them,
+# which kept them out of commits and did nothing for the bundle. CI builds
+# from a clean checkout and cannot see this; only the build machine can.
+#
+# Asked of git rather than written out as a list, because the list is "what
+# some other tool happened to leave here", and that is not knowable in advance.
+# `--others` without `--exclude-standard` is every untracked file, ignored or
+# not: an uncommitted script is not in the release either, it just has to be
+# committed first.
+def _untracked_runtime_files(repo, git):
+    out = subprocess.run(
+        [git, "-C", repo, "ls-files", "-z", "--others", "--", "mpv-runtime"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    return {
+        os.path.normcase(os.path.join(repo, *name.split("/")))
+        for name in out.decode("utf-8").split("\0")
+        if name
+    }
+
+
+def _left_out(entry, untracked):
+    return os.path.normcase(os.path.abspath(entry[1])) in untracked
+
+
+# build.bat narrows PATH to the system directories before PyInstaller runs (so
+# no developer tool's DLLs leak in), which also hides git -- it records where
+# git was first, in AXPLAYER_GIT.
+if os.path.exists(os.path.join(SPECPATH, ".git")):
+    _git = os.environ.get("AXPLAYER_GIT") or shutil.which("git")
+    if not _git:
+        raise SystemExit(
+            "AXPlayer.spec: git not found, so mpv-runtime cannot be checked against "
+            "the commit. Run build.bat (it sets AXPLAYER_GIT) or put git on PATH."
+        )
+    UNTRACKED = _untracked_runtime_files(SPECPATH, _git)
+else:
+    # A source archive, not a checkout: there is no commit to differ from.
+    print("AXPlayer.spec: not a git checkout -- mpv-runtime is shipped as found")
+    UNTRACKED = set()
+
+for entry in a.datas:
+    if _left_out(entry, UNTRACKED):
+        print(f"AXPlayer.spec: not in git, left out of the bundle: {entry[1]}")
+
 a.binaries = [entry for entry in a.binaries if not _unused_qt(entry[0])]
-a.datas = [entry for entry in a.datas if not _unused_qt(entry[0])]
+a.datas = [
+    entry for entry in a.datas
+    if not _unused_qt(entry[0]) and not _left_out(entry, UNTRACKED)
+]
 pyz = PYZ(a.pure)
 
 # Both layouts are built from this one spec so the lists above can't drift
