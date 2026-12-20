@@ -444,7 +444,12 @@ class PlayerWidget(QWidget):
     # the volume/speed sliders, right-click menu, wheel-seek, etc.
     def _send_pos(self, event: QMouseEvent) -> None:
         pos = event.position()
-        self._mpv_cmd("mouse", str(int(pos.x())), str(int(pos.y())))
+        # Qt reports widget coordinates in device-independent pixels, while
+        # mpv's embedded VO expects OSD pixels. Without this conversion, a
+        # 125% Windows display scale makes uosc see the pointer 20% too high
+        # and its bottom timeline never becomes hovered.
+        scale = self.devicePixelRatioF()
+        self._mpv_cmd("mouse", str(round(pos.x() * scale)), str(round(pos.y() * scale)))
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         self._send_pos(event)

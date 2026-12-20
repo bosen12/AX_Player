@@ -492,6 +492,36 @@ def test_side_buttons_keep_the_plain_name_because_mpv_rejects_theirs():
     assert Qt.MouseButton.BackButton not in _MOUSE_BUTTONS_DBL
 
 
+def _pointer_sent(scale: float, x: float, y: float) -> list:
+    from PySide6.QtCore import QPointF
+
+    from ax_player.player_widget import PlayerWidget
+
+    sent = []
+    widget = types.SimpleNamespace(
+        devicePixelRatioF=lambda: scale,
+        _mpv_cmd=lambda *a: sent.append(a),
+    )
+    event = types.SimpleNamespace(position=lambda: QPointF(x, y))
+    PlayerWidget._send_pos(widget, event)
+    return sent
+
+
+def test_the_pointer_reaches_mpv_in_its_own_pixels_on_a_scaled_display():
+    """Qt gives widget coordinates in device-independent pixels; mpv's
+    embedded VO lays the OSD out in physical ones. Measured on this machine at
+    125% with a real embedded libmpv: a 640x360 widget has osd-width/height
+    800x450, and the widget's bottom-right corner sent unscaled landed at
+    mouse-pos (638, 358) -- four fifths of the way down -- so uosc's timeline
+    along the bottom edge could never be hovered. Scaled, it lands at
+    (798, 448)."""
+    assert _pointer_sent(1.25, 632, 352) == [("mouse", "790", "440")]
+
+
+def test_an_unscaled_display_still_sends_the_pointer_as_is():
+    assert _pointer_sent(1.0, 632, 352) == [("mouse", "632", "352")]
+
+
 # -- 含子資料夾 has to actually do something -------------------------------
 def _toggle_window(recursive=False, folder=Path(r"C:\V"), current=None):
     calls = []
