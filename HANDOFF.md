@@ -3259,3 +3259,97 @@ could not init VS / Disabling filter fluid because it has failed.
 **順帶記一個環境陷阱**：實機實驗開著真 mpv 時跑 FM 全套測試，`test_a_pipe_naming_a_dead_pid_does_not_invent_a_player` 會因為看到那個 mpv.exe 而失敗，與程式碼無關；突變測試要只跑相關檔案，或等 mpv 關掉。
 
 **教訓**：§9.68 說要「觀察 engine 已存在的穩定狀態一段時間」，這次再加一條：**seek 要量真人的節奏**（連續、間隔 0.3–1.3 s、剛恢復就再 seek），不只是彼此相隔數秒的單次 seek。
+
+### 9.71 12-20：打包夾帶未追蹤檔案（§9.61 留下的）、DPI 滑鼠座標補測試、FM 跨檔 seek 豁免
+
+基線 AX `0250bbb`（工作樹有未提交的 `player_widget.py` DPI 修正）／FM `e08de25`（工作樹有未提交的 MIT → GPL-3.0-or-later 改授權，這一輪沒碰）。基線 AX 224／FM 422。
+
+#### AX：spec 只打包 git 追蹤的 mpv-runtime 檔案
+
+§9.61 記過「下次建置前要先確認 `mpv-runtime/` 裡沒有被忽略的檔案，或讓 spec／測試拒絕它們。這一輪沒有改 spec」。**這一輪確認它又發生了**：`C:\AX_Player\onedir` 在 11-20 03:00 重新部署過（PYZ 裡的 `player_widget` 有 `devicePixelRatioF`，也就是那個未提交的修正），有 240 檔，多出來的正是 `zz-fluid-ipc.lua`、`fluid_rife.vpy`。那份 lua 是 08-31 的舊版，和 FM 目前的資源檔不同（沒有 §9.67 的 hold-api）。這台機器的 AX 先讀 C:\mpv，所以實際上沒有載入它；沒有 C:\mpv 的機器會載入。10-03 的 GitHub release 資產是乾淨的 238 檔。兩個檔案此刻仍在 repo 的 `mpv-runtime/` 裡。
+
+修法：`AXPlayer.spec` 用 `git ls-files --others -- mpv-runtime` 列出所有未追蹤檔案（不加 `--exclude-standard`，所以被忽略的和單純沒 commit 的都算），從 `a.datas` 濾掉，每個被濾掉的檔案在建置輸出印一行。`build.bat` 會把 PATH 縮成系統目錄，git 就找不到了，所以在縮 PATH **之前**用 `where git` 記到 `AXPLAYER_GIT`。不是 git checkout（原始碼壓縮檔）時照原樣打包並印警告；是 checkout 但找不到 git 時建置直接失敗。
+
+**實際建置驗證**：在 scratchpad 照抄 `build.bat` 的找 git 與縮 PATH 兩段，`--distpath/--workpath` 指到 scratchpad（沒有覆蓋 `dist/` 裡上一次發版的成品），PyInstaller 6 / Python 3.14。輸出印出那兩個檔案被濾掉，onedir 238 檔，和部署版比對只差那兩個。`AXPLAYER_GIT` 解析成 `C:\Program Files\Git\cmd\git.exe`。
+
+測試三條（`test_bundle_contents.py`）：用臨時 git repo 執行 spec 自己的 `_untracked_runtime_files`（追蹤的、被忽略的、未追蹤但沒被忽略的、中文檔名）；`_left_out` 有被套用到 `a.datas`；`build.bat` 在縮 PATH 之前記下 git。4 個突變全部攔截（加 `--exclude-standard`、拿掉 normcase、沒套用到 datas、拿掉找 git）。
+
+#### AX：未提交的 DPI 修正，先驗證對不對，再補測試
+
+`_send_pos` 把 Qt 的邏輯座標乘上 `devicePixelRatioF()` 再送給 mpv。**用真的 libmpv 嵌入視窗量**（`config=False`，不播檔案、不開 IPC 管道，FM 連不上，不寫 watch_later）：這台螢幕是 125%，640×360 的視窗 `osd-width/height` 是 800×450；把右下角座標不換算直接送，`mouse-pos` 是 (638, 358)，只到畫面約 80% 的位置，uosc 底部的時間軸永遠 hover 不到；換算後是 (798, 448)。修正是對的。
+
+測試兩條（`test_library.py`）：1.25 倍與 1.0 倍。座標挑整除的值，所以不會把 round／int 的差別寫死。2 個突變攔截（改回原本的程式、只換算 x）。修正本身仍未提交，留給擁有者。
+
+#### FM：看到的 seek 落到下一個檔案時，重新套用也要暫停
+
+`_put_back` 的 docstring 寫「A new file is not a seek」，但只有第二條路徑（tick 沒看到的 seek）有比對檔名，第一條（`_seek_dropped == key`）沒有。觸發情境：往後 seek 超過片尾（跳過片尾曲），mpv 直接換到播放清單的下一集。lua 在 seek 時已經把濾鏡拔掉，而 `on_preloaded` 只在濾鏡掛著時才幫換檔加上 hold，所以這次換檔沒有任何東西會暫停；重新套用帶著上一個檔案的豁免進來，`pause_for_rebuild=False`。如果下一集是還沒有 engine 的解析度，就會邊播邊編約 40 s，正是 1.6.15 要避免的 underrun。先用真的 `tick()` 重現（看到的 seek → 換檔 → False），才改程式。
+
+修法刻意縮小：只有**兩邊都讀得到檔名而且不同**時，第一條路徑才不成立。讀不到的檔名不算「另一個檔案」：seek 之後 mpv 的 core 正忙著重建 VapourSynth，讀取逾時很常見，把它當成換檔會把 1.6.17 拿掉的多餘暫停又加回來。
+
+測試 `test_a_seen_seek_that_lands_in_the_next_file_still_pauses_for_its_rebuild` 跑真 `tick()`：同檔 seek → False（對照）、換檔 → True、讀不到現在的檔名 → False、讀不到套用時的檔名 → False。3 個突變全部攔截；「套用時檔名不明也算換檔」一開始沒攔到，補了最後一個情境才變紅。FM 422 → 423。
+
+**實機（擁有者同意後跑的，§9.68 的規矩）**：完整 FM 含 watcher，原始碼 `py -3.14 -m fluid_motion --start-hidden`，隔離 APPDATA（engine 資料夾從空的開始，擁有者的快取沒碰），設定照抄擁有者的（2x／426／nvidia）。真的 `C:\mpv\mpv.exe --config-dir=C:\mpv`（uosc、thumbfast、mpvSockets 都載入），`--ao=wasapi --volume=0 --save-position-on-quit=no`，mpv 也拿同一個隔離 APPDATA（lua 的 seek_hold 檔用的是 mpv 自己的 `%APPDATA%`）。測試片 A 960×540、B 854×480、C 768×432，23.976 fps、60 s、加雜訊、有正弦波音軌。每個版本跑兩輪：播放清單 [A, B]、[A, C]，FM 在兩輪之間不重開，所以第二輪的 A 已有 engine。每輪先等 A 補幀穩定 10 s，再照 §9.70 的真人節奏在 A 裡 seek 12 次（間隔 0.3–1.3 s，其中 3 次是補幀一回來就 seek），最後 `seek 50`（相對）跳過片尾，落到還沒有 engine 的解析度。對照組是 `git worktree` 取出的 1.6.18（HEAD），實驗組是工作樹。用 `print-text` 在 mpv 日誌裡標出階段，數字都從日誌算。
+
+| | 1.6.18 [A,B] | 1.6.18 [A,C] | 新 [A,B] | 新 [A,C] |
+|---|---|---|---|---|
+| 跨檔後的 engine 編譯 | 24.8 s | 33.5 s | 28.4 s | 24.9 s |
+| 編譯期間暫停 | **0 s（邊播邊編）** | **0 s** | 28.4 s，自動繼續 | 25.1 s，自動繼續 |
+| `Audio device underrun detected` | **1** | **1** | 0 | 0 |
+| `Audio/Video desynchronisation detected` | **1** | **1** | 0 | 0 |
+| 跨檔 seek → 補幀播放 | 27.6 s | 36.8 s | 31.6 s | 26.9 s |
+| 同檔 seek ×12：`fluid-hold`／暫停／underrun | 0／0／0 | 0／0／0 | 0／0／0 | 0／0／0 |
+
+1.6.18 兩輪都重現：mpv 換到下一個檔案後，FM 在沒有 `fluid-hold` 的情況下直接 `vf add`，core 被編譯卡住 23–30 s（取樣全是 busy），編好時一次 underrun 加一次影音不同步。新程式兩輪都在 `vf add` 之前先 `pause=true` 加 `fluid-hold resume`，編好後由 lua 自動繼續。
+
+**★ 新程式多出來的一個小暫停（[A,C] 那一輪）**：跨檔的那次套用，在 mpv 編譯期間做的「有沒有掛上」確認逾時，FM 記成 `apply failed … 沒有掛上`（§9.66 那種假失敗）。於是 `_applied` 被清掉，`_applied_media` 停在 A。編好、恢復播放 26 ms 後，濾鏡又被拔掉一次（見下一段），重新套用時新程式拿 C 比對過時的 A，判定成換檔，所以**又暫停了 0.24 s**。同樣情況下 1.6.18 不會暫停，因為它的 `_seek_dropped` 還留著舊的 key。代價很小（25 s 的編譯暫停剛結束，接著停 0.24 s），換到的是沒有 underrun、沒有 25–33 s 的畫面凍結加聲音照跑。但這是這次改動自己帶來的行為，沒有修：要修得讓假失敗那條路徑也記下 `_applied_media`，而那條路徑也可能是真的沒有掛上，這一輪不判斷。[A,B] 那輪的套用沒有被記成失敗，就沒有這個暫停。
+
+**兩個版本都有、不是這次造成的**：每次跨檔編譯完、恢復播放後幾十 ms 內，濾鏡會被 `vf remove` 一次，約 0.4 s 後重新掛上（engine 載入 0.16 s，不暫停）。1.6.18 也有（[A,B] 在 105.67 s 拔、105.82 s 又拔一次）。mpv 日誌分不出那是 lua 還是 watcher 發的，FM 的日誌不記 remove，沒有追。
+
+清理：C:\mpv 的 `fluid_rife.vpy`（原始碼版 FM 改寫過，指向隔離的 engine 資料夾）和 `zz-fluid-ipc.lua` 都從備份還原，內容與時間戳記相同。watch_later 前後都是 654 筆，沒有測試片的 MD5，所以沒有刪任何東西。只結束了自己啟動的行程（FM 用 `taskkill /T` 結束自己那棵行程樹），worktree 已移除，測試片與隔離的 engine 已刪除。沒有發版。
+
+**知道就好，沒有動**：`media` 是 `media-title or filename`。如果一整季的 mkv 標題標籤都一樣（有些壓制組只寫劇名），第二條路徑會把下一集當成同一個檔案。要改成比 `path` 得在 snapshot 多讀一個屬性（`test_the_budget_does_not_cut_a_player_that_is_answering` 鎖著 15 個），而且同一季解析度通常相同，engine 已經存在，所以這一輪沒有改。
+
+驗證：AX 229、FM 423，3.10／3.14 都通過（`-W error::DeprecationWarning`）。結束時沒有殘留的 mpv、AX、FM 行程。
+
+### 9.72 12-20：FM 的 DLSS Frame Generation 可行性探針
+
+擁有者問 FM 能不能支援「DLSS5」，參考 `Likely7/Veyra-NRVideo`（GPL-3.0）。**NVIDIA 官方的 DLSS 5（GTC 2026）是一進一出的神經渲染，不是補幀**；Veyra 補幀用的是 DLSS Frame Generation（NGX DLSSG，DLSS 4 那一代的多幀生成）。擁有者看過 Veyra 能即時處理影片，決定直接往 FM 做，不先另外比畫質。
+
+做在 FM 的 worktree `C:\projects\Fluid_Motion_Player-dlssg-probe`、分支 `dlssg-probe`（`18244e6` → `0b39a40` → `df4889a`，沒有 push），`prototypes/dlssg_probe/`：D3D12 + NGX DLSSG 的核心、獨立測試程式、VapourSynth 外掛 `dlssg.Interpolate(clip, multi)`。完整數字與授權在那裡的 `REPORT.md`。NVIDIA 的檔案不進版控，`fetch_sdks.ps1` 以固定 commit 下載並核對 SHA-256 與簽章。程式是自己寫的，只參考 Veyra 的慣例，沒有複製（FM 的 HEAD 還是 MIT）。
+
+**結果**（RTX 5070 Ti，DLSS SDK 310.9.16）：
+- 已知 16 px 平移，生成幀對被跳過的真實幀 40.4 dB，交叉淡化 26.5 dB。真的 mpv（`--vf=vapoursynth`）30 → 60 fps，對照真正的 60 fps 平均 44.2 dB。
+- mpv 實際吞吐量：1080p 2×／3×／4× 為 221／283／291 fps（即時需要 48／72／96）；4K 2× 63.1 fps（RIFE 在 §9.62 是 51.5），4K 3× 78.9（勉強），4K 4× 81.4（不即時）。4K 剩下的主要成本是 zimg 在 CPU 上的 YUV↔RGB。
+- 沒有 TensorRT engine 編譯：§9.62–§9.70 那一串「編譯時暫停」對這個後端不存在。
+
+**不是一開始就知道的**：
+1. DLSSG 310.9.16 **不讀**傳入的 motion vector：NVOF 驗證正確（中位數 16.00 px），但向量 0 倍／1 倍／50 倍／反向的 PSNR 都在 40.36–40.43 dB。NVOF 拿掉，每對幀省 1.8–2.5 ms；開著它時行程結束會在 `nvwgf2umx.dll` 內崩潰。
+2. NVOF 的 ABGR8 是 DXGI 的 B8G8R8A8；給 R8G8B8A8 不報錯，只給錯的向量（是對照 Veyra 的 `NvOfSession` 找到的）。
+3. DLSSG 不偵測硬剪接，剪接點會生出一張壞畫面（對前後幀 11 dB）。外掛讀 `misc.SCDetect` 的標記，遇到剪接就重複前一幀，實測與前一幀完全相同。
+4. 第一版 4K 一對幀 18.2 ms，其中 15 ms 是 CPU 逐像素搬資料；改成 compute shader 打包／解包後 5.6 ms，畫質數字逐位不變。
+
+**我自己踩的**：mpv 編碼測試第一次所有幀都只有 25 dB，是測試片沒標色彩空間，ffmpeg 用不同矩陣解讀兩個檔；`vapoursynth=C:/...` 會被 mpv 當成參數分隔而 exit 1，而那次我在確認之前就提交了，補了一個提交說明（`df4889a`）。
+
+**授權（要跟著第一個發行版做）**：FM 改 GPL 時加第 7 條附加許可（NVIDIA RTX SDKs License 2(e)）；啟動畫面或「關於」註明並放 NVIDIA 商標（7.1(b)）；`nvngx_dlssg.dll` 只能隨應用程式散布（比照 TensorRT，首次安裝下載）；不准繞過技術限制，Veyra 的 RTX 30／40 解鎖不能用。
+
+**沒有量**：和 RIFE 的畫質並排、動畫的一拍二重複幀與平塗、RTX 40（只有 2×）以外的硬體。RTX 30 與 AMD 不能用，要保留 RIFE。
+
+#### 同一天，接進 FM（`b2aa25e`…`e8020ea`，分支 `dlssg-probe`，沒有 push）
+
+擁有者說「開始整合」。外掛搬到 `native/dlssg`，`build.ps1` 建到 `fluid_motion/resources/dlssg/`（被忽略、只隨打包發佈），`build.bat` 先建外掛。推論後端多一個 `dlssg`，**只有手動選才用到**，「auto」不變，NVIDIA 的 pinned TensorRT 測試沒動。`render_vpy` 的 DLSSG 腳本沿用 RIFE 路徑的 SCDetect／色彩處理；外掛把超過 GPU 上限的倍數夾住（RTX 40 只有 2×），腳本從輸出長度回讀實際倍數再 AssumeFPS。`diagnose()` 只要外掛、`nvngx_dlssg.dll` 與 NVIDIA 顯示卡（偵測失敗不算沒有）；`missing_labels` 不再對零個模型檢查回報「RIFE 模型」。`bootstrap.install_dlssg` 只裝這兩個檔到 `vs-plugins/dlssg`（子資料夾：VapourSynth 會自動載入 vs-plugins 裡每個 DLL），NVIDIA 執行檔核對 SHA-256，不符就拒絕並清快取；不下載 TensorRT 與 RIFE 模型。面板多「DLSS」選項，不再寫 RIFE 模型名。測試 `test_dlssg_backend.py` 17 條（兩條實際執行產生的腳本、一條在 node 裡執行真的 app.js），28 個突變全部攔截。FM 439，3.10／3.14 通過。
+
+**照 §9.68 跑了完整 FM 對真 mpv，第一版兩個錯都是它抓到的**（等擁有者用完 ComfyUI 才跑；當時 GPU 100%）：
+
+| | 第一版 | 修正後（`b23004f`） |
+|---|---|---|
+| 補幀開始 | 6.0 s，沒暫停 | 3.2 s，暫停一次後自動繼續 |
+| seek 後 VapourSynth 重建 | 約 0.94 s | 0.008–0.019 s |
+| seek 後恢復補幀 | 2.5–3.3 s | 1.46–1.85 s（RIFE 1.6.18：2.5–2.9 s） |
+| underrun ／ 不同步 | 24 ／ 10 | 0 ／ 0 |
+
+1. mpv 每次 seek 重建濾鏡，外掛每次重建 D3D12 裝置＋NGX＋DLSSG 功能（0.88–1.10 s），mpv 核心卡住就爆音。外掛現在在行程內保留一個閒置實例並釘住 DLL。
+2. **我自己的錯判**：「DLSSG 不編 engine，所以套用時不必暫停」。第一次套用卡 3.7 s 並爆音。撤回特例，和 TensorRT 同一套規則（seek 後的重新套用本來就由 `_put_back` 放行）。測試原本釘住的是錯的行為，跟著改。
+
+我自己的計數器一度把含 "underrun" 的設定行也算進去，印出 54；逐行比對「Audio device underrun detected」是 0。C:\mpv 的 `fluid_rife.vpy`、`zz-fluid-ipc.lua` 備份後還原（雜湊相同），`vs-plugins/dlssg` 已移除，watch_later 前後 654 筆。
+
+**發行前還沒做**：GPL 第 7 條例外（跟擁有者主工作樹那份還沒提交的改授權一起）、介面註明 NVIDIA DLSS 並放商標、網站商標送審。**之後**：外掛直接吃 YUV 並在 GPU 上轉換（4K 3×／4× 才會即時）、Hi10P 用 R10G10B10A2 保精度、和 RIFE 畫質並排、在不支援的顯示卡上把「DLSS」選項灰掉。分支裡沒有主工作樹那個 `_put_back` 修正與改授權；合併時要一起處理。
